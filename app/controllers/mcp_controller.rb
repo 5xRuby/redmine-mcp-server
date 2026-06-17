@@ -1,21 +1,9 @@
 # frozen_string_literal: true
 
 class McpController < ApplicationController
-  include ActionController::Live
-
   skip_before_action :verify_authenticity_token
   skip_before_action :check_if_login_required
   before_action :authenticate_mcp_user!, except: :token
-
-  SSE_HEADERS = {
-    'Content-Type'                => 'text/event-stream',
-    'Cache-Control'               => 'no-cache, no-store, must-revalidate',
-    'Connection'                  => 'keep-alive',
-    'X-Accel-Buffering'          => 'no',
-    'Access-Control-Allow-Origin' => '*',
-    'Pragma'                      => 'no-cache',
-    'Expires'                     => '0'
-  }.freeze
 
   # POST /mcp/token
   # Exchange username+password for the user's Redmine API key (Bearer token).
@@ -39,51 +27,25 @@ class McpController < ApplicationController
     end
   end
 
-  # GET /mcp/sse
-  # Opens a persistent SSE connection. Sends an "endpoint" event with the
-  # URL the client should POST MCP messages to (includes session_id).
-  def sse
-    session_id = SecureRandom.hex(16)
-    transport  = RedmineMcp::SERVER.transport
-
-    response.headers.merge!(SSE_HEADERS)
-    response.stream.write(": MCP SSE connected\n\n")
-
-    messages_url = "#{request.base_url}/mcp/messages?session_id=#{session_id}"
-    response.stream.write("event: endpoint\ndata: #{messages_url}\n\n")
-
-    transport.register_stream(session_id, response.stream)
-
-    loop do
-      sleep 15
-      response.stream.write(": ping\n\n")
-    end
-  rescue ActionController::Live::ClientDisconnected, IOError
-    # client disconnected normally
-  ensure
-    transport.unregister_stream(session_id)
-    response.stream.close
-  end
-
-  # POST /mcp/messages?session_id=xxx
-  # Receives a JSON-RPC 2.0 message; the response is delivered on the SSE stream.
-  def messages
-    session_id = params[:session_id]
-    return render json: { error: 'session_id required' }, status: :bad_request if session_id.blank?
-
-    Thread.current[:mcp_session_id] = session_id
-
-    RedmineMcp::SERVER.handle_request(request.body.read, headers: request.env)
-
-    head :accepted
-  ensure
-    Thread.current[:mcp_session_id] = nil
+  # GET/POST/DELETE /mcp
+  # Streamable HTTP transport — handles all MCP protocol messages.
+  def handle
+    server = MCP::Server.new(
+      name:           'redmine-mcp',
+      version:        '1.0.0',
+      tools:          RedmineMcp::Tool.descendants,
+      server_context: { user: User.current }
+    )
+    transport = MCP::Server::Transports::StreamableHTTPTransport.new(server, stateless: true)
+    status, headers, body = transport.handle_request(request)
+    response.headers.merge!(headers)
+    render json: body.first, status: status
   end
 
   private
 
   def authenticate_mcp_user!
-    auth  = request.env['HTTP_AUTHORIZATION']
+    auth   = request.env['HTTP_AUTHORIZATION']
     match  = auth&.match(/\ABearer (.+)\z/i)
     bearer = match ? match.captures.first.strip : nil
     token  = bearer || request.env['HTTP_X_REDMINE_API_KEY']&.strip

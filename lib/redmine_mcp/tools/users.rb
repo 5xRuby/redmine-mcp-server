@@ -9,17 +9,19 @@ end
 module RedmineMcp
   module Tools
     class ListUsersTool < RedmineMcp::Tool
-      description 'List users (requires admin for full list)'
+      description 'List users (requires admin)'
 
-      arguments do
-        optional(:status).maybe(:integer).description('1=active (default), 2=registered, 3=locked')
-        optional(:name).maybe(:string).description('Filter by name or login (partial match)')
-        optional(:limit).maybe(:integer).description('Results per page (default: 25, max: 100)')
-        optional(:offset).maybe(:integer).description('Pagination offset')
-      end
+      input_schema(
+        properties: {
+          status: { type: 'integer', description: '1=active (default), 2=registered, 3=locked' },
+          name:   { type: 'string',  description: 'Filter by name or login (partial match)' },
+          limit:  { type: 'integer', description: 'Results per page (default: 25, max: 100)' },
+          offset: { type: 'integer', description: 'Pagination offset' }
+        }
+      )
 
-      def call(status: 1, name: nil, limit: 25, offset: 0)
-        raise 'Admin privileges required to list all users' unless current_user.admin?
+      def self.call(status: 1, name: nil, limit: 25, offset: 0, server_context:)
+        raise 'Admin privileges required to list all users' unless server_context[:user].admin?
 
         scope = User.status(status)
 
@@ -35,29 +37,32 @@ module RedmineMcp
         users = scope.limit(limit).offset(offset.to_i)
         total = scope.count
 
-        lines = users.map do |u|
-          "- [#{u.id}] #{u.name} (#{u.login}) <#{u.mail}>#{u.admin? ? ' [ADMIN]' : ''}"
-        end
+        lines = users.map { |u| "- [#{u.id}] #{u.name} (#{u.login}) <#{u.mail}>#{u.admin? ? ' [ADMIN]' : ''}" }
 
-        lines.empty? ? 'No users found.' : "Users (#{users.size} of #{total}):\n\n#{lines.join("\n")}"
+        MCP::Tool::Response.new([{
+          type: 'text',
+          text: lines.empty? ? 'No users found.' : "Users (#{users.size} of #{total}):\n\n#{lines.join("\n")}"
+        }])
       end
     end
 
     class GetUserTool < RedmineMcp::Tool
       description 'Get details of a user. Use "me" to get your own info.'
 
-      arguments do
-        required(:id).filled(:string).description('User ID, login name, or "me"')
-      end
+      input_schema(
+        properties: { id: { type: 'string', description: 'User ID, login name, or "me"' } },
+        required:   ['id']
+      )
 
-      def call(id:)
+      def self.call(id:, server_context:)
+        current = server_context[:user]
         user = case id.to_s
-               when 'me'           then current_user
-               when /\A\d+\z/      then User.find(id.to_i)
-               else                     User.find_by!(login: id)
+               when 'me'      then current
+               when /\A\d+\z/ then User.find(id.to_i)
+               else                User.find_by!(login: id)
                end
 
-        raise 'Access denied' unless current_user.admin? || user.id == current_user.id
+        raise 'Access denied' unless current.admin? || user.id == current.id
 
         lines = [
           "User: #{user.name}",
@@ -69,7 +74,7 @@ module RedmineMcp
           "Created:    #{user.created_on.strftime('%Y-%m-%d')}",
           "Last login: #{user.last_login_on&.strftime('%Y-%m-%d %H:%M') || 'Never'}"
         ]
-        lines.join("\n")
+        MCP::Tool::Response.new([{ type: 'text', text: lines.join("\n") }])
       rescue ActiveRecord::RecordNotFound
         raise "User '#{id}' not found"
       end
@@ -78,18 +83,22 @@ module RedmineMcp
     class CreateUserTool < RedmineMcp::Tool
       description 'Create a new user account (requires admin)'
 
-      arguments do
-        required(:login).filled(:string).description('Username (login)')
-        required(:firstname).filled(:string).description('First name')
-        required(:lastname).filled(:string).description('Last name')
-        required(:mail).filled(:string).description('Email address')
-        optional(:password).maybe(:string).description('Initial password (random if omitted, user must change)')
-        optional(:admin).maybe(:bool).description('Grant admin privileges')
-        optional(:must_change_passwd).maybe(:bool).description('Force password change on first login')
-      end
+      input_schema(
+        properties: {
+          login:              { type: 'string',  description: 'Username (login)' },
+          firstname:          { type: 'string',  description: 'First name' },
+          lastname:           { type: 'string',  description: 'Last name' },
+          mail:               { type: 'string',  description: 'Email address' },
+          password:           { type: 'string',  description: 'Initial password (random if omitted)' },
+          admin:              { type: 'boolean', description: 'Grant admin privileges' },
+          must_change_passwd: { type: 'boolean', description: 'Force password change on first login' }
+        },
+        required: %w[login firstname lastname mail]
+      )
 
-      def call(login:, firstname:, lastname:, mail:, password: nil, admin: false, must_change_passwd: false)
-        raise 'Admin privileges required' unless current_user.admin?
+      def self.call(login:, firstname:, lastname:, mail:, password: nil, admin: false,
+                    must_change_passwd: false, server_context:)
+        raise 'Admin privileges required' unless server_context[:user].admin?
 
         user                    = User.new
         user.login              = login
@@ -109,36 +118,39 @@ module RedmineMcp
 
         raise user.errors.full_messages.join('; ') unless user.save
 
-        "Created User '#{user.login}' (ID: #{user.id})"
+        MCP::Tool::Response.new([{ type: 'text', text: "Created User '#{user.login}' (ID: #{user.id})" }])
       end
     end
 
     class UpdateUserTool < RedmineMcp::Tool
       description 'Update user information (requires admin)'
 
-      arguments do
-        required(:id).filled(:string).description('User ID or login name')
-        optional(:firstname).maybe(:string).description('New first name')
-        optional(:lastname).maybe(:string).description('New last name')
-        optional(:mail).maybe(:string).description('New email address')
-        optional(:admin).maybe(:bool).description('Admin privileges')
-        optional(:status).maybe(:integer).description('1=active, 3=locked')
-      end
+      input_schema(
+        properties: {
+          id:        { type: 'string',  description: 'User ID or login name' },
+          firstname: { type: 'string',  description: 'New first name' },
+          lastname:  { type: 'string',  description: 'New last name' },
+          mail:      { type: 'string',  description: 'New email address' },
+          admin:     { type: 'boolean', description: 'Admin privileges' },
+          status:    { type: 'integer', description: '1=active, 3=locked' }
+        },
+        required: ['id']
+      )
 
-      def call(id:, firstname: nil, lastname: nil, mail: nil, admin: nil, status: nil)
-        raise 'Admin privileges required' unless current_user.admin?
+      def self.call(id:, firstname: nil, lastname: nil, mail: nil, admin: nil, status: nil, server_context:)
+        raise 'Admin privileges required' unless server_context[:user].admin?
 
         user = id.to_s.match?(/\A\d+\z/) ? User.find(id.to_i) : User.find_by!(login: id)
 
-        user.firstname = firstname      if firstname
-        user.lastname  = lastname       if lastname
-        user.mail      = mail           if mail
-        user.admin     = admin          unless admin.nil?
-        user.status    = status.to_i    if status
+        user.firstname = firstname   if firstname
+        user.lastname  = lastname    if lastname
+        user.mail      = mail        if mail
+        user.admin     = admin       unless admin.nil?
+        user.status    = status.to_i if status
 
         raise user.errors.full_messages.join('; ') unless user.save
 
-        "Updated User '#{user.login}'"
+        MCP::Tool::Response.new([{ type: 'text', text: "Updated User '#{user.login}'" }])
       rescue ActiveRecord::RecordNotFound
         raise "User '#{id}' not found"
       end
@@ -147,19 +159,21 @@ module RedmineMcp
     class DeleteUserTool < RedmineMcp::Tool
       description 'Delete a user account (requires admin)'
 
-      arguments do
-        required(:id).filled(:string).description('User ID or login name')
-      end
+      input_schema(
+        properties: { id: { type: 'string', description: 'User ID or login name' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        raise 'Admin privileges required' unless current_user.admin?
+      def self.call(id:, server_context:)
+        current = server_context[:user]
+        raise 'Admin privileges required' unless current.admin?
 
         user = id.to_s.match?(/\A\d+\z/) ? User.find(id.to_i) : User.find_by!(login: id)
-        raise 'Cannot delete yourself' if user.id == current_user.id
+        raise 'Cannot delete yourself' if user.id == current.id
 
         login = user.login
         user.destroy
-        "Deleted User '#{login}'"
+        MCP::Tool::Response.new([{ type: 'text', text: "Deleted User '#{login}'" }])
       rescue ActiveRecord::RecordNotFound
         raise "User '#{id}' not found"
       end

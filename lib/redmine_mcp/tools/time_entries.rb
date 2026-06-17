@@ -11,18 +11,22 @@ module RedmineMcp
     class ListTimeEntriesTool < RedmineMcp::Tool
       description 'List time entries with optional filters'
 
-      arguments do
-        optional(:project_id).maybe(:string).description('Filter by project ID or identifier')
-        optional(:issue_id).maybe(:integer).description('Filter by issue ID')
-        optional(:user_id).maybe(:string).description('Filter by user ID, or "me" for yourself')
-        optional(:from).maybe(:string).description('Start date filter (YYYY-MM-DD)')
-        optional(:to).maybe(:string).description('End date filter (YYYY-MM-DD)')
-        optional(:limit).maybe(:integer).description('Results per page (default: 25, max: 100)')
-        optional(:offset).maybe(:integer).description('Pagination offset')
-      end
+      input_schema(
+        properties: {
+          project_id: { type: 'string',  description: 'Filter by project ID or identifier' },
+          issue_id:   { type: 'integer', description: 'Filter by issue ID' },
+          user_id:    { type: 'string',  description: 'Filter by user ID, or "me" for yourself' },
+          from:       { type: 'string',  description: 'Start date filter (YYYY-MM-DD)' },
+          to:         { type: 'string',  description: 'End date filter (YYYY-MM-DD)' },
+          limit:      { type: 'integer', description: 'Results per page (default: 25, max: 100)' },
+          offset:     { type: 'integer', description: 'Pagination offset' }
+        }
+      )
 
-      def call(project_id: nil, issue_id: nil, user_id: nil, from: nil, to: nil, limit: 25, offset: 0)
-        scope = TimeEntry.visible(current_user).includes(:project, :issue, :user, :activity)
+      def self.call(project_id: nil, issue_id: nil, user_id: nil, from: nil, to: nil,
+                    limit: 25, offset: 0, server_context:)
+        user  = server_context[:user]
+        scope = TimeEntry.visible(user).includes(:project, :issue, :user, :activity)
 
         if project_id
           project = Project.find(project_id)
@@ -32,7 +36,7 @@ module RedmineMcp
         scope = scope.where(issue_id: issue_id.to_i) if issue_id
 
         if user_id
-          uid = user_id.to_s == 'me' ? current_user.id : user_id.to_i
+          uid   = user_id.to_s == 'me' ? user.id : user_id.to_i
           scope = scope.where(user_id: uid)
         end
 
@@ -50,20 +54,24 @@ module RedmineMcp
             (e.comments.present? ? "\n  #{e.comments}" : '')
         end
 
-        lines.empty? ? 'No time entries found.' :
-          "Time Entries (#{entries.size} of #{total}, #{total_h}h shown):\n\n#{lines.join("\n")}"
+        MCP::Tool::Response.new([{
+          type: 'text',
+          text: lines.empty? ? 'No time entries found.' :
+                  "Time Entries (#{entries.size} of #{total}, #{total_h}h shown):\n\n#{lines.join("\n")}"
+        }])
       end
     end
 
     class GetTimeEntryTool < RedmineMcp::Tool
       description 'Get details of a specific time entry'
 
-      arguments do
-        required(:id).filled(:integer).description('Time entry ID')
-      end
+      input_schema(
+        properties: { id: { type: 'integer', description: 'Time entry ID' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        entry = TimeEntry.visible(current_user).find(id)
+      def self.call(id:, server_context:)
+        entry = TimeEntry.visible(server_context[:user]).find(id)
         lines = [
           "Time Entry ##{entry.id}",
           '=' * 40,
@@ -75,7 +83,7 @@ module RedmineMcp
         ]
         lines << "Issue:    ##{entry.issue.id} #{entry.issue.subject}" if entry.issue
         lines << "Comments: #{entry.comments}" if entry.comments.present?
-        lines.join("\n")
+        MCP::Tool::Response.new([{ type: 'text', text: lines.join("\n") }])
       rescue ActiveRecord::RecordNotFound
         raise "Time entry ##{id} not found or access denied"
       end
@@ -84,81 +92,92 @@ module RedmineMcp
     class CreateTimeEntryTool < RedmineMcp::Tool
       description 'Log time on a project or issue'
 
-      arguments do
-        required(:hours).filled(:float).description('Number of hours spent')
-        required(:activity_id).filled(:integer).description('Time entry activity ID')
-        optional(:project_id).maybe(:string).description('Project ID or identifier')
-        optional(:issue_id).maybe(:integer).description('Issue ID (if logging on an issue)')
-        optional(:comments).maybe(:string).description('Description of work done')
-        optional(:spent_on).maybe(:string).description('Date of work (YYYY-MM-DD, default: today)')
-      end
+      input_schema(
+        properties: {
+          hours:       { type: 'number',  description: 'Number of hours spent' },
+          activity_id: { type: 'integer', description: 'Time entry activity ID' },
+          project_id:  { type: 'string',  description: 'Project ID or identifier' },
+          issue_id:    { type: 'integer', description: 'Issue ID (if logging on an issue)' },
+          comments:    { type: 'string',  description: 'Description of work done' },
+          spent_on:    { type: 'string',  description: 'Date of work (YYYY-MM-DD, default: today)' }
+        },
+        required: %w[hours activity_id]
+      )
 
-      def call(hours:, activity_id:, project_id: nil, issue_id: nil, comments: nil, spent_on: nil)
+      def self.call(hours:, activity_id:, project_id: nil, issue_id: nil, comments: nil,
+                    spent_on: nil, server_context:)
         raise 'project_id or issue_id is required' unless project_id || issue_id
 
-        entry              = TimeEntry.new
-        entry.user         = current_user
-        entry.hours        = hours.to_f
-        entry.activity_id  = activity_id.to_i
-        entry.comments     = comments.to_s
-        entry.spent_on     = spent_on ? Date.parse(spent_on) : Date.today
+        user           = server_context[:user]
+        entry          = TimeEntry.new
+        entry.user     = user
+        entry.hours    = hours.to_f
+        entry.activity_id = activity_id.to_i
+        entry.comments = comments.to_s
+        entry.spent_on = spent_on ? Date.parse(spent_on) : Date.today
 
         if issue_id
-          issue         = Issue.visible(current_user).find(issue_id.to_i)
+          issue         = Issue.visible(user).find(issue_id.to_i)
           entry.issue   = issue
           entry.project = issue.project
         else
           entry.project = Project.find(project_id)
         end
 
-        raise "Access denied: cannot log time on this project" unless current_user.allowed_to?(:log_time, entry.project)
+        raise 'Access denied: cannot log time on this project' unless user.allowed_to?(:log_time, entry.project)
         raise entry.errors.full_messages.join('; ') unless entry.save
 
-        "Logged #{entry.hours}h on #{entry.spent_on} (Entry ID: #{entry.id})"
+        MCP::Tool::Response.new([{ type: 'text', text: "Logged #{entry.hours}h on #{entry.spent_on} (Entry ID: #{entry.id})" }])
       end
     end
 
     class UpdateTimeEntryTool < RedmineMcp::Tool
       description 'Update a time entry'
 
-      arguments do
-        required(:id).filled(:integer).description('Time entry ID')
-        optional(:hours).maybe(:float).description('New hours value')
-        optional(:activity_id).maybe(:integer).description('New activity ID')
-        optional(:comments).maybe(:string).description('New description')
-        optional(:spent_on).maybe(:string).description('New date (YYYY-MM-DD)')
-      end
+      input_schema(
+        properties: {
+          id:          { type: 'integer', description: 'Time entry ID' },
+          hours:       { type: 'number',  description: 'New hours value' },
+          activity_id: { type: 'integer', description: 'New activity ID' },
+          comments:    { type: 'string',  description: 'New description' },
+          spent_on:    { type: 'string',  description: 'New date (YYYY-MM-DD)' }
+        },
+        required: ['id']
+      )
 
-      def call(id:, hours: nil, activity_id: nil, comments: nil, spent_on: nil)
-        entry = TimeEntry.visible(current_user).find(id)
-        raise 'Access denied: cannot edit this time entry' unless entry.user == current_user || current_user.admin?
+      def self.call(id:, hours: nil, activity_id: nil, comments: nil, spent_on: nil, server_context:)
+        user  = server_context[:user]
+        entry = TimeEntry.visible(user).find(id)
+        raise 'Access denied: cannot edit this time entry' unless entry.user == user || user.admin?
 
-        entry.hours       = hours.to_f                if hours
-        entry.activity_id = activity_id.to_i          if activity_id
-        entry.comments    = comments                  unless comments.nil?
-        entry.spent_on    = Date.parse(spent_on)      if spent_on
+        entry.hours       = hours.to_f           if hours
+        entry.activity_id = activity_id.to_i     if activity_id
+        entry.comments    = comments             unless comments.nil?
+        entry.spent_on    = Date.parse(spent_on) if spent_on
 
         raise entry.errors.full_messages.join('; ') unless entry.save
 
-        "Updated Time Entry ##{entry.id}"
+        MCP::Tool::Response.new([{ type: 'text', text: "Updated Time Entry ##{entry.id}" }])
       rescue ActiveRecord::RecordNotFound
         raise "Time entry ##{id} not found or access denied"
       end
     end
 
     class DeleteTimeEntryTool < RedmineMcp::Tool
-      description 'Delete a time entry'
+      description 'Permanently delete a time entry'
 
-      arguments do
-        required(:id).filled(:integer).description('Time entry ID')
-      end
+      input_schema(
+        properties: { id: { type: 'integer', description: 'Time entry ID' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        entry = TimeEntry.visible(current_user).find(id)
-        raise 'Access denied: cannot delete this time entry' unless entry.user == current_user || current_user.admin?
+      def self.call(id:, server_context:)
+        user  = server_context[:user]
+        entry = TimeEntry.visible(user).find(id)
+        raise 'Access denied: cannot delete this time entry' unless entry.user == user || user.admin?
 
         entry.destroy
-        "Deleted Time Entry ##{id}"
+        MCP::Tool::Response.new([{ type: 'text', text: "Deleted Time Entry ##{id}" }])
       rescue ActiveRecord::RecordNotFound
         raise "Time entry ##{id} not found or access denied"
       end
