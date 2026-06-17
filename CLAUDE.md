@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server via `fast-mcp`. It lets AI assistants (Claude Desktop, etc.) read and manage Redmine data over SSE.
+A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server via the official `mcp` gem. It lets AI assistants (Claude Desktop, etc.) read and manage Redmine data over Streamable HTTP.
 
 The plugin lives inside a RedMica/Redmine installation at `plugins/redmine_mcp/`. Tests run from the parent RedMica root, not this directory.
 
@@ -39,36 +39,34 @@ bundle exec rubocop -A plugins/redmine_mcp/lib/redmine_mcp/tools/issues.rb
 ### Initialization Flow (`init.rb`)
 
 1. `Redmine::Plugin.register` declares the plugin to Redmine.
-2. A singleton `RedmineMcp::SERVER` (`FastMcp::Server`) is created once (guarded against reload double-init).
-3. Inside `after_initialize`, tool files are loaded with `load` (not `require`) and registered: `RedmineMcp::SERVER.register_tools(*RedmineMcp::Tool.descendants)`.
+2. Inside `after_initialize`, tool files are loaded with `load` (not `require`). `MCP::Tool.descendants` auto-discovers all subclasses at request time.
 
-### Transport (`lib/redmine_mcp/rails_transport.rb`)
+### Transport
 
-`RailsTransport` bridges `ActionController::Live` SSE streams to the MCP server. SSE streams are stored in a mutex-protected hash keyed by `session_id`. `Thread.current[:mcp_session_id]` is set in `McpController#messages` so `send_message` can route JSON-RPC responses to the right stream.
+Uses the official `mcp` gem's `MCP::Server::Transports::StreamableHTTPTransport` in stateless mode. A new `MCP::Server` is created per request inside the controller, with the authenticated user injected via `server_context:`. No custom transport class needed.
 
 ### Controller (`app/controllers/mcp_controller.rb`)
 
-Three endpoints:
+Two endpoints:
 - `POST /mcp/token` — unauthenticated; exchanges username+password for the user's Redmine API key.
-- `GET /mcp/sse` — opens persistent SSE connection; sends `endpoint` event with the messages URL.
-- `POST /mcp/messages?session_id=xxx` — receives JSON-RPC 2.0; response is delivered on the SSE stream.
+- `GET/POST/DELETE /mcp` — Streamable HTTP transport; handles all MCP protocol messages. Requires `Authorization: Bearer <key>` or `X-Redmine-API-Key: <key>`.
 
-Authentication reads `Authorization: Bearer <key>` or `X-Redmine-API-Key: <key>` and calls `User.find_by_api_key`.
+Authentication reads the token, calls `User.find_by_api_key`, and sets `User.current` before the request is dispatched.
 
 ### Tools (`lib/redmine_mcp/tools/`)
 
-Each file defines multiple tool classes inheriting `RedmineMcp::Tool < FastMcp::Tool`. Tools access `current_user` (already set to `User.current` by the auth filter before the request reaches them).
+Each file defines multiple tool classes inheriting `RedmineMcp::Tool < MCP::Tool`. Tools receive the authenticated user via `server_context[:user]`.
 
 All tools respect Redmine's visibility and permission checks:
-- `Issue.visible(current_user)`, `Project.visible(current_user)`, `TimeEntry.visible(current_user)`
-- `current_user.allowed_to?(:permission, project)` before mutating
-- Admin-only operations guard with `current_user.admin?`
+- `Issue.visible(user)`, `Project.visible(user)`, `TimeEntry.visible(user)`
+- `user.allowed_to?(:permission, project)` before mutating
+- Admin-only operations guard with `user.admin?`
 
 ### Adding a New Tool
 
 1. Add a class in the relevant `lib/redmine_mcp/tools/*.rb` file (or create a new file).
 2. Inherit from `RedmineMcp::Tool`.
-3. Define `description`, `arguments` block (using dry-schema syntax), and `call(**kwargs)`.
+3. Define `description`, `input_schema(properties: {...}, required: [...])`, and `def self.call(**kwargs, server_context:)`.
 4. No registration needed — `Tool.descendants` auto-discovers all subclasses.
 
 Example skeleton:
@@ -76,13 +74,15 @@ Example skeleton:
 class MyNewTool < RedmineMcp::Tool
   description 'What this tool does'
 
-  arguments do
-    required(:id).filled(:integer).description('Resource ID')
-  end
+  input_schema(
+    properties: { id: { type: 'integer', description: 'Resource ID' } },
+    required: ['id']
+  )
 
-  def call(id:)
-    record = SomeModel.visible(current_user).find(id)
-    "Result: #{record.name}"
+  def self.call(id:, server_context:)
+    user   = server_context[:user]
+    record = SomeModel.visible(user).find(id)
+    MCP::Tool::Response.new([{ type: 'text', text: "Result: #{record.name}" }])
   rescue ActiveRecord::RecordNotFound
     raise "Record ##{id} not found or access denied"
   end

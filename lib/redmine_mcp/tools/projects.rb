@@ -8,48 +8,52 @@ end
 
 module RedmineMcp
   module Tools
+    STATUS_LABEL = ->(s) { { 1 => 'active', 5 => 'archived', 9 => 'closed' }[s] || s.to_s }
+
     class ListProjectsTool < RedmineMcp::Tool
       description 'List Redmine projects visible to the current user'
 
-      arguments do
-        optional(:status).maybe(:integer).description('1=active (default), 5=archived, 9=closed')
-        optional(:limit).maybe(:integer).description('Results per page (default: 25, max: 100)')
-        optional(:offset).maybe(:integer).description('Pagination offset')
-      end
+      input_schema(
+        properties: {
+          status: { type: 'integer', description: '1=active (default), 5=archived, 9=closed' },
+          limit:  { type: 'integer', description: 'Results per page (default: 25, max: 100)' },
+          offset: { type: 'integer', description: 'Pagination offset' }
+        }
+      )
 
-      def call(status: 1, limit: 25, offset: 0)
-        scope = Project.visible(current_user)
+      def self.call(status: 1, limit: 25, offset: 0, server_context:)
+        scope = Project.visible(server_context[:user])
         scope = scope.where(status: status) if status
 
         limit    = [[limit.to_i, 100].min, 1].max
         projects = scope.limit(limit).offset(offset.to_i)
         total    = scope.count
 
-        status_label = ->(s) { { 1 => 'active', 5 => 'archived', 9 => 'closed' }[s] || s.to_s }
+        lines = projects.map { |p| "- [#{p.id}] #{p.name} (#{p.identifier}) [#{STATUS_LABEL.call(p.status)}]" }
 
-        lines = projects.map do |p|
-          "- [#{p.id}] #{p.name} (#{p.identifier}) [#{status_label.call(p.status)}]"
-        end
-
-        lines.empty? ? 'No projects found.' : "Projects (#{projects.size} of #{total}):\n\n#{lines.join("\n")}"
+        MCP::Tool::Response.new([{
+          type: 'text',
+          text: lines.empty? ? 'No projects found.' : "Projects (#{projects.size} of #{total}):\n\n#{lines.join("\n")}"
+        }])
       end
     end
 
     class GetProjectTool < RedmineMcp::Tool
       description 'Get details of a specific project (trackers, modules, status)'
 
-      arguments do
-        required(:id).filled(:string).description('Project ID or identifier')
-      end
+      input_schema(
+        properties: { id: { type: 'string', description: 'Project ID or identifier' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        project = Project.visible(current_user).find(id)
+      def self.call(id:, server_context:)
+        project = Project.visible(server_context[:user]).find(id)
         lines = [
           "Project: #{project.name}",
           '=' * 60,
           "ID:          #{project.id}",
           "Identifier:  #{project.identifier}",
-          "Status:      #{{ 1 => 'active', 5 => 'archived', 9 => 'closed' }[project.status] || project.status}",
+          "Status:      #{STATUS_LABEL.call(project.status)}",
           "Public:      #{project.is_public}",
           "Created:     #{project.created_on.strftime('%Y-%m-%d')}"
         ]
@@ -62,7 +66,7 @@ module RedmineMcp
         modules = project.enabled_modules.map(&:name)
         lines << "Modules:  #{modules.join(', ')}" if modules.any?
 
-        lines.join("\n")
+        MCP::Tool::Response.new([{ type: 'text', text: lines.join("\n") }])
       rescue ActiveRecord::RecordNotFound
         raise "Project '#{id}' not found or access denied"
       end
@@ -71,16 +75,19 @@ module RedmineMcp
     class CreateProjectTool < RedmineMcp::Tool
       description 'Create a new project (requires admin)'
 
-      arguments do
-        required(:name).filled(:string).description('Project name')
-        required(:identifier).filled(:string).description('URL identifier (lowercase, numbers, hyphens)')
-        optional(:description).maybe(:string).description('Project description')
-        optional(:parent_id).maybe(:string).description('Parent project ID for subprojects')
-        optional(:is_public).maybe(:bool).description('Whether the project is public (default: false)')
-      end
+      input_schema(
+        properties: {
+          name:        { type: 'string',  description: 'Project name' },
+          identifier:  { type: 'string',  description: 'URL identifier (lowercase, numbers, hyphens)' },
+          description: { type: 'string',  description: 'Project description' },
+          parent_id:   { type: 'string',  description: 'Parent project ID for subprojects' },
+          is_public:   { type: 'boolean', description: 'Whether the project is public (default: false)' }
+        },
+        required: %w[name identifier]
+      )
 
-      def call(name:, identifier:, description: nil, parent_id: nil, is_public: false)
-        raise 'Admin privileges required to create projects' unless current_user.admin?
+      def self.call(name:, identifier:, description: nil, parent_id: nil, is_public: false, server_context:)
+        raise 'Admin privileges required to create projects' unless server_context[:user].admin?
 
         project             = Project.new
         project.name        = name
@@ -91,23 +98,27 @@ module RedmineMcp
 
         raise project.errors.full_messages.join('; ') unless project.save
 
-        "Created Project '#{project.name}' (ID: #{project.id})"
+        MCP::Tool::Response.new([{ type: 'text', text: "Created Project '#{project.name}' (ID: #{project.id})" }])
       end
     end
 
     class UpdateProjectTool < RedmineMcp::Tool
       description 'Update an existing project'
 
-      arguments do
-        required(:id).filled(:string).description('Project ID or identifier')
-        optional(:name).maybe(:string).description('New project name')
-        optional(:description).maybe(:string).description('New description')
-        optional(:is_public).maybe(:bool).description('Whether the project is public')
-      end
+      input_schema(
+        properties: {
+          id:          { type: 'string',  description: 'Project ID or identifier' },
+          name:        { type: 'string',  description: 'New project name' },
+          description: { type: 'string',  description: 'New description' },
+          is_public:   { type: 'boolean', description: 'Whether the project is public' }
+        },
+        required: ['id']
+      )
 
-      def call(id:, name: nil, description: nil, is_public: nil)
+      def self.call(id:, name: nil, description: nil, is_public: nil, server_context:)
+        user    = server_context[:user]
         project = Project.find(id)
-        raise "Access denied: cannot edit #{project.name}" unless current_user.allowed_to?(:edit_project, project)
+        raise "Access denied: cannot edit #{project.name}" unless user.allowed_to?(:edit_project, project)
 
         project.name        = name        if name
         project.description = description if description
@@ -115,7 +126,7 @@ module RedmineMcp
 
         raise project.errors.full_messages.join('; ') unless project.save
 
-        "Updated Project '#{project.name}'"
+        MCP::Tool::Response.new([{ type: 'text', text: "Updated Project '#{project.name}'" }])
       rescue ActiveRecord::RecordNotFound
         raise "Project '#{id}' not found"
       end
@@ -124,16 +135,17 @@ module RedmineMcp
     class ArchiveProjectTool < RedmineMcp::Tool
       description 'Archive a project (requires admin)'
 
-      arguments do
-        required(:id).filled(:string).description('Project ID or identifier')
-      end
+      input_schema(
+        properties: { id: { type: 'string', description: 'Project ID or identifier' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        raise 'Admin privileges required' unless current_user.admin?
+      def self.call(id:, server_context:)
+        raise 'Admin privileges required' unless server_context[:user].admin?
 
         project = Project.find(id)
         project.archive
-        "Archived Project '#{project.name}'"
+        MCP::Tool::Response.new([{ type: 'text', text: "Archived Project '#{project.name}'" }])
       rescue ActiveRecord::RecordNotFound
         raise "Project '#{id}' not found"
       end
@@ -142,17 +154,18 @@ module RedmineMcp
     class DeleteProjectTool < RedmineMcp::Tool
       description 'Permanently delete a project (requires admin)'
 
-      arguments do
-        required(:id).filled(:string).description('Project ID or identifier')
-      end
+      input_schema(
+        properties: { id: { type: 'string', description: 'Project ID or identifier' } },
+        required:   ['id']
+      )
 
-      def call(id:)
-        raise 'Admin privileges required' unless current_user.admin?
+      def self.call(id:, server_context:)
+        raise 'Admin privileges required' unless server_context[:user].admin?
 
         project = Project.find(id)
         name    = project.name
         project.destroy
-        "Deleted Project '#{name}'"
+        MCP::Tool::Response.new([{ type: 'text', text: "Deleted Project '#{name}'" }])
       rescue ActiveRecord::RecordNotFound
         raise "Project '#{id}' not found"
       end
