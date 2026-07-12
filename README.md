@@ -4,7 +4,7 @@
 
 ## 繁體中文說明
 
-一個 Redmine 外掛，基於 [fast-mcp](https://github.com/yjacquin/fast-mcp) 實作 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 伺服器，讓 AI 助理（Claude 等）能夠讀取與管理 Redmine 資料。
+一個 Redmine 外掛，基於官方 [`mcp`](https://github.com/modelcontextprotocol/ruby-sdk) gem 實作 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 伺服器，透過 Streamable HTTP 讓 AI 助理（Claude 等）能夠讀取與管理 Redmine 資料。
 
 ### 功能
 
@@ -19,9 +19,8 @@
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| `POST` | `/mcp/token` | 以帳號密碼換取 API Key |
-| `GET` | `/mcp/sse` | SSE 傳輸（持久連線） |
-| `POST` | `/mcp/messages` | SSE 傳輸（送出訊息） |
+| `POST` | `/mcp/token` | 以帳號密碼換取 API Key（免驗證） |
+| `GET` / `POST` / `DELETE` | `/mcp` | Streamable HTTP 傳輸，處理所有 MCP 協定訊息 |
 
 ### 安裝與設定
 
@@ -58,7 +57,7 @@ curl -X POST https://your-redmine.example.com/mcp/token \
 {
   "mcpServers": {
     "redmine": {
-      "url": "https://your-redmine.example.com/mcp/sse",
+      "url": "https://your-redmine.example.com/mcp",
       "headers": {
         "Authorization": "Bearer abc123..."
       }
@@ -75,12 +74,11 @@ curl -X POST https://your-redmine.example.com/mcp/token \
 ### 系統需求
 
 - Redmine / RedMica 5.0+
-- Puma 網頁伺服器
 - Ruby 3.2+
 
 ---
 
-A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server, built on [fast-mcp](https://github.com/yjacquin/fast-mcp). Lets AI assistants (Claude, etc.) read and manage Redmine data.
+A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server, built on the official [`mcp`](https://github.com/modelcontextprotocol/ruby-sdk) gem over Streamable HTTP. Lets AI assistants (Claude, etc.) read and manage Redmine data.
 
 ## Features
 
@@ -95,9 +93,8 @@ A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcont
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/mcp/token` | Exchange username+password → API key |
-| `GET` | `/mcp/sse` | SSE transport (persistent connection) |
-| `POST` | `/mcp/messages` | SSE transport (send messages) |
+| `POST` | `/mcp/token` | Exchange username+password → API key (unauthenticated) |
+| `GET` / `POST` / `DELETE` | `/mcp` | Streamable HTTP transport; handles all MCP protocol messages |
 
 ## Setup
 
@@ -134,7 +131,7 @@ curl -X POST https://your-redmine.example.com/mcp/token \
 {
   "mcpServers": {
     "redmine": {
-      "url": "https://your-redmine.example.com/mcp/sse",
+      "url": "https://your-redmine.example.com/mcp",
       "headers": {
         "Authorization": "Bearer abc123..."
       }
@@ -151,5 +148,4 @@ All MCP requests require `Authorization: Bearer <api_key>` (or `X-Redmine-API-Ke
 ## Requirements
 
 - Redmine / RedMica 5.0+
-- Puma web server
 - Ruby 3.2+
