@@ -47,11 +47,11 @@ Uses the official `mcp` gem's `MCP::Server::Transports::StreamableHTTPTransport`
 
 ### Controller (`app/controllers/mcp_controller.rb`)
 
-Two endpoints:
-- `POST /mcp/token` — unauthenticated; exchanges username+password for the user's Redmine API key.
-- `GET/POST/DELETE /mcp` — Streamable HTTP transport; handles all MCP protocol messages. Requires `Authorization: Bearer <key>` or `X-Redmine-API-Key: <key>`.
+Endpoints:
+- `GET/POST/DELETE /mcp` — Streamable HTTP transport; handles all MCP protocol messages. Requires a Bearer token.
+- `GET /.well-known/oauth-protected-resource[/mcp]` and `GET /.well-known/oauth-authorization-server` — unauthenticated OAuth discovery (RFC 9728 / RFC 8414) so claude.ai custom connectors can find Redmine's doorkeeper endpoints.
 
-Authentication reads the token, calls `User.find_by_api_key`, and sets `User.current` before the request is dispatched.
+Authentication tries a doorkeeper OAuth token first (`Doorkeeper.authenticate`, sets `oauth_scope` like Redmine core does), then falls back to a static Redmine API key, then sets `User.current`. A 401 carries `WWW-Authenticate: Bearer resource_metadata="…"` so clients can discover OAuth.
 
 ### Tools (`lib/redmine_mcp/tools/`)
 

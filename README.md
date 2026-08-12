@@ -19,8 +19,9 @@
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| `POST` | `/mcp/token` | 以帳號密碼換取 API Key（免驗證） |
 | `GET` / `POST` / `DELETE` | `/mcp` | Streamable HTTP 傳輸，處理所有 MCP 協定訊息 |
+| `GET` | `/.well-known/oauth-protected-resource` | OAuth 資源中繼資料（RFC 9728，免驗證） |
+| `GET` | `/.well-known/oauth-authorization-server` | OAuth 授權伺服器中繼資料（RFC 8414，免驗證） |
 
 ### 安裝與設定
 
@@ -37,21 +38,9 @@ rails server
 
 **3. 取得 API Key**
 
-```bash
-curl -X POST https://your-redmine.example.com/mcp/token \
-  -H "Content-Type: application/json" \
-  -d '{"username": "your_login", "password": "your_password"}'
-```
+進入 Redmine 個人設定頁面（右上角「我的帳戶」）→ 右側「API 存取金鑰」→ 顯示。
 
-```json
-{
-  "access_token": "abc123...",
-  "token_type": "Bearer",
-  "user": { "id": 1, "login": "admin", "name": "Administrator" }
-}
-```
-
-**4. 設定 MCP 客戶端（Claude Desktop）**
+**4. 設定 MCP 客戶端（Claude Code / Claude Desktop）**
 
 ```json
 {
@@ -66,14 +55,41 @@ curl -X POST https://your-redmine.example.com/mcp/token \
 }
 ```
 
+### 接上 claude.ai custom connector（OAuth）
+
+claude.ai 只接受「公網 HTTPS + OAuth」，不能貼固定的 API Key，需改用 Redmine 內建的 OAuth（doorkeeper，Redmine / RedMica 6.1+）。
+
+**1. 在 Redmine 建立 OAuth 應用程式**
+
+管理後台 → 應用程式 → 新增：
+
+- 重新導向 URI：`https://claude.ai/api/mcp/auth_callback`
+- 機密（Confidential）：勾選
+- 授權範圍（Scopes）：留空即可（留空時允許客戶端要求任何已設定的權限）
+
+建立後會拿到 **Client ID** 與 **Client Secret**。
+
+**2. 在 claude.ai 新增 connector**
+
+Settings → Connectors → Add custom connector：
+
+- URL：`https://your-redmine.example.com/mcp`
+- Advanced settings → 填入上一步的 Client ID / Client Secret
+
+按下 Connect 後會導到 Redmine 登入並授權，完成後即可使用。
+
 ### 驗證方式
 
-所有 MCP 請求皆需帶上 `Authorization: Bearer <api_key>`（或 `X-Redmine-API-Key: <key>`）標頭。
-`POST /mcp/token` 是唯一不需驗證的端點，用於將帳號密碼換成 API Key。
+所有 MCP 請求皆需帶上下列其中一種：
+
+- `Authorization: Bearer <oauth_access_token>` — Redmine doorkeeper 發出的 OAuth token（claude.ai 用）
+- `Authorization: Bearer <api_key>` 或 `X-Redmine-API-Key: <key>` — 固定 API Key（Claude Code / Desktop 用）
+
+驗證失敗時會回 `401` 並帶 `WWW-Authenticate` 標頭，指向上述的 OAuth 中繼資料端點，讓客戶端自動發現 OAuth 流程。
 
 ### 系統需求
 
-- Redmine / RedMica 5.0+
+- Redmine / RedMica 5.0+（OAuth 需 6.1+）
 - Ruby 3.2+
 
 ---
@@ -93,8 +109,9 @@ A Redmine plugin that exposes a [Model Context Protocol (MCP)](https://modelcont
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/mcp/token` | Exchange username+password → API key (unauthenticated) |
 | `GET` / `POST` / `DELETE` | `/mcp` | Streamable HTTP transport; handles all MCP protocol messages |
+| `GET` | `/.well-known/oauth-protected-resource` | OAuth protected resource metadata (RFC 9728, unauthenticated) |
+| `GET` | `/.well-known/oauth-authorization-server` | OAuth authorization server metadata (RFC 8414, unauthenticated) |
 
 ## Setup
 
@@ -111,21 +128,9 @@ In Redmine admin → Settings → API → enable REST web service.
 
 ### 3. Get API Key
 
-```bash
-curl -X POST https://your-redmine.example.com/mcp/token \
-  -H "Content-Type: application/json" \
-  -d '{"username": "your_login", "password": "your_password"}'
-```
+Redmine → My account → right column "API access key" → Show.
 
-```json
-{
-  "access_token": "abc123...",
-  "token_type": "Bearer",
-  "user": { "id": 1, "login": "admin", "name": "Administrator" }
-}
-```
-
-### 4. Configure MCP Client (Claude Desktop)
+### 4. Configure MCP Client (Claude Code / Claude Desktop)
 
 ```json
 {
@@ -140,12 +145,39 @@ curl -X POST https://your-redmine.example.com/mcp/token \
 }
 ```
 
+## Connecting a claude.ai custom connector (OAuth)
+
+claude.ai only accepts public HTTPS endpoints with OAuth — it cannot send a static API key. Use Redmine's built-in OAuth server (doorkeeper, Redmine / RedMica 6.1+).
+
+### 1. Create an OAuth application in Redmine
+
+Admin → Applications → New:
+
+- Redirect URI: `https://claude.ai/api/mcp/auth_callback`
+- Confidential: checked
+- Scopes: leave empty (an empty list lets the client request any configured permission)
+
+You get a **Client ID** and **Client Secret**.
+
+### 2. Add the connector on claude.ai
+
+Settings → Connectors → Add custom connector:
+
+- URL: `https://your-redmine.example.com/mcp`
+- Advanced settings: paste the Client ID / Client Secret from step 1
+
+Hit Connect — you'll be redirected to Redmine to log in and authorize.
+
 ## Authentication
 
-All MCP requests require `Authorization: Bearer <api_key>` (or `X-Redmine-API-Key: <key>`).  
-`POST /mcp/token` is the only unauthenticated endpoint — use it to exchange credentials for the key.
+Every MCP request needs one of:
+
+- `Authorization: Bearer <oauth_access_token>` — a doorkeeper OAuth token (claude.ai)
+- `Authorization: Bearer <api_key>` or `X-Redmine-API-Key: <key>` — a static API key (Claude Code / Desktop)
+
+On failure the server returns `401` with a `WWW-Authenticate` header pointing at the metadata endpoints above, so clients can discover the OAuth flow automatically.
 
 ## Requirements
 
-- Redmine / RedMica 5.0+
+- Redmine / RedMica 5.0+ (6.1+ for OAuth)
 - Ruby 3.2+
